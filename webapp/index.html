@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Календарь группы</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-secondary-bg-color, #f0f0f0);
+    --card: var(--tg-theme-bg-color, #ffffff);
+    --text: var(--tg-theme-text-color, #222222);
+    --hint: var(--tg-theme-hint-color, #999999);
+    --accent: var(--tg-theme-button-color, #3390ec);
+    --accent-text: var(--tg-theme-button-text-color, #ffffff);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; padding: 12px 12px 24px;
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+    user-select: none;
+  }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .month-title { font-size: 17px; font-weight: 700; }
+  .nav-btn {
+    background: var(--card); color: var(--text); border: none; border-radius: 10px;
+    width: 38px; height: 34px; font-size: 17px; cursor: pointer;
+  }
+  .calendar {
+    background: var(--card); border-radius: 14px; padding: 10px 8px 12px;
+    display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px;
+  }
+  .dow { text-align: center; font-size: 11px; color: var(--hint); padding: 4px 0 8px; font-weight: 600; }
+  .day {
+    position: relative; aspect-ratio: 1/1.08; border: none; border-radius: 10px;
+    background: transparent; color: var(--text); font-size: 14px; font-weight: 500;
+    cursor: pointer; display: flex; align-items: center; justify-content: center;
+    padding: 0; font-family: inherit;
+  }
+  .day .dot {
+    position: absolute; bottom: 5px; width: 6px; height: 6px; border-radius: 50%;
+  }
+  .day.marked { background: var(--mark-bg); }
+  .day.today { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .day.other { color: var(--hint); }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; padding: 10px 12px;
+    background: var(--card); border-radius: 14px; font-size: 12px; color: var(--hint);
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+
+  .overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,.45);
+    display: none; align-items: flex-end; justify-content: center; z-index: 10;
+  }
+  .overlay.open { display: flex; }
+  .sheet {
+    background: var(--card); color: var(--text); width: 100%; max-width: 480px;
+    border-radius: 16px 16px 0 0; padding: 18px 16px 22px;
+    animation: up .18s ease-out;
+  }
+  @keyframes up { from { transform: translateY(40px); opacity: .4; } to { transform: none; opacity: 1; } }
+  .sheet h3 { margin: 0 0 4px; font-size: 16px; }
+  .sheet .sub { color: var(--hint); font-size: 13px; margin-bottom: 12px; white-space: pre-wrap; }
+  .palette { display: flex; gap: 10px; margin: 10px 0 14px; }
+  .swatch {
+    width: 34px; height: 34px; border-radius: 50%; border: 3px solid transparent;
+    cursor: pointer; position: relative;
+  }
+  .swatch.sel { border-color: var(--text); }
+  .sheet textarea {
+    width: 100%; min-height: 74px; resize: none; border-radius: 10px; border: 1px solid var(--hint);
+    background: var(--bg); color: var(--text); padding: 10px; font-size: 14px; font-family: inherit;
+  }
+  .btn-row { display: flex; gap: 10px; margin-top: 12px; }
+  .btn {
+    flex: 1; padding: 12px; border: none; border-radius: 10px; font-size: 15px; font-weight: 600;
+    cursor: pointer; font-family: inherit;
+  }
+  .btn-primary { background: var(--accent); color: var(--accent-text); }
+  .btn-danger { background: transparent; color: #e15050; border: 1px solid #e15050; flex: 0 0 42%; }
+  .btn-ghost { background: transparent; color: var(--accent); flex: 0 0 42%; }
+  .ro { color: var(--hint); font-size: 14px; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <header>
+    <button class="nav-btn" id="prev">‹</button>
+    <div class="month-title" id="title"></div>
+    <button class="nav-btn" id="next">›</button>
+  </header>
+
+  <div class="calendar" id="cal"></div>
+
+  <div class="legend" id="legend"></div>
+
+  <div class="overlay" id="overlay">
+    <div class="sheet" id="sheet"></div>
+  </div>
+
+<script>
+const COLORS = {
+  red:    { hex: '#e15050', label: 'Мероприятие' },
+  orange: { hex: '#f09433', label: 'Встреча' },
+  yellow: { hex: '#f2c94c', label: 'Напоминание' },
+  green:  { hex: '#27ae60', label: 'Дедлайн' },
+  blue:   { hex: '#2d9cdb', label: 'Событие' },
+  purple: { hex: '#9b51e0', label: 'Важное' },
+};
+
+const tg = window.Telegram && Telegram.WebApp ? Telegram.WebApp : null;
+if (tg) { tg.ready(); tg.expand(); }
+
+const params = new URLSearchParams(location.search);
+const chatId = parseInt(params.get('chat_id') || '0', 10);
+
+const MONTHS = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+const DOW = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+
+const state = {
+  view: new Date(),
+  events: new Map(),
+  canEdit: false,
+  selDate: null,
+  selColor: 'red',
+};
+
+function initData() { return tg && tg.initData ? tg.initData : ''; }
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': initData(), ...(opts.headers || {}) },
+  });
+  if (!res.ok) {
+    let msg = 'Ошибка запроса';
+    try { msg = (await res.json()).detail || msg; } catch (e) {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+function ymd(d) {
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+async function loadState() {
+  try {
+    const data = await api(`/api/state?chat_id=${chatId}`);
+    state.canEdit = data.can_edit;
+    state.events = new Map(data.events.map(e => [e.date, e]));
+  } catch (e) {
+    document.getElementById('cal').innerHTML =
+      `<div style="grid-column: 1/-1; text-align:center; padding:20px; color:var(--hint)">${e.message}</div>`;
+    return;
+  }
+  render();
+}
+
+function render() {
+  const y = state.view.getFullYear(), m = state.view.getMonth();
+  document.getElementById('title').textContent = `${MONTHS[m]} ${y}`;
+  const cal = document.getElementById('cal');
+  cal.innerHTML = DOW.map(d => `<div class="dow">${d}</div>`).join('');
+
+  const first = new Date(y, m, 1);
+  const shift = (first.getDay() + 6) % 7;
+  const start = new Date(y, m, 1 - shift);
+  const today = ymd(new Date());
+
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    const key = ymd(d);
+    const ev = state.events.get(key);
+    const cls = ['day'];
+    if (d.getMonth() !== m) cls.push('other');
+    if (key === today) cls.push('today');
+    if (ev) {
+      cls.push('marked');
+      const c = COLORS[ev.color] ? COLORS[ev.color].hex : '#888';
+      cal.insertAdjacentHTML('beforeend',
+        `<button class="${cls.join(' ')}" style="--mark-bg:${c}26" data-date="${key}">${d.getDate()}<span class="dot" style="background:${c}"></span></button>`);
+    } else {
+      cal.insertAdjacentHTML('beforeend', `<button class="${cls.join(' ')}" data-date="${key}">${d.getDate()}</button>`);
+    }
+  }
+
+  document.getElementById('legend').innerHTML =
+    Object.entries(COLORS).map(([k, c]) => `<span><i style="background:${c.hex}"></i>${c.label}</span>`).join('');
+}
+
+function fmtDate(key) {
+  const [y, m, d] = key.split('-').map(Number);
+  return `${d} ${MONTHS[m - 1].toLowerCase()} ${y}`;
+}
+
+function closeSheet() {
+  document.getElementById('overlay').classList.remove('open');
+  state.selDate = null;
+}
+
+function openSheet(key) {
+  state.selDate = key;
+  const ev = state.events.get(key);
+  const sheet = document.getElementById('sheet');
+  const legend = ev ? `<div class="sub">${COLORS[ev.color] ? COLORS[ev.color].label : ''}${ev.text ? '\n' + escapeHtml(ev.text) : '\nБез описания'}</div>` : '';
+
+  if (!state.canEdit) {
+    sheet.innerHTML = `<h3>📅 ${fmtDate(key)}</h3>${ev ? legend : '<div class="ro">На эту дату заметок нет.</div>'}
+      <div class="btn-row"><button class="btn btn-ghost" id="close">Закрыть</button></div>`;
+  } else {
+    state.selColor = ev && COLORS[ev.color] ? ev.color : 'red';
+    sheet.innerHTML = `
+      <h3>📅 ${fmtDate(key)}</h3>
+      ${ev ? legend : '<div class="sub">Новая заметка</div>'}
+      <textarea id="txt" maxlength="1000" placeholder="Описание (необязательно)">${ev ? escapeHtml(ev.text) : ''}</textarea>
+      <div class="palette" id="palette">${Object.entries(COLORS).map(([k, c]) =>
+        `<div class="swatch ${k === state.selColor ? 'sel' : ''}" data-color="${k}" style="background:${c.hex}"></div>`).join('')}
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-danger" id="del" style="${ev ? '' : 'display:none'}">Удалить</button>
+        <button class="btn btn-primary" id="save">Сохранить</button>
+      </div>`;
+  }
+
+  document.getElementById('overlay').classList.add('open');
+  const close = document.getElementById('close');
+  if (close) close.onclick = closeSheet;
+
+  const palette = document.getElementById('palette');
+  if (palette) {
+    palette.onclick = e => {
+      const sw = e.target.closest('.swatch');
+      if (!sw) return;
+      state.selColor = sw.dataset.color;
+      palette.querySelectorAll('.swatch').forEach(s => s.classList.toggle('sel', s === sw));
+    };
+    document.getElementById('save').onclick = saveEvent;
+    const del = document.getElementById('del');
+    if (del) del.onclick = deleteEvent;
+  }
+}
+
+function escapeHtml(s) {
+  return (s || '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+
+async function saveEvent() {
+  const text = document.getElementById('txt').value;
+  try {
+    await api('/api/event', { method: 'POST', body: JSON.stringify({ chat_id: chatId, date: state.selDate, color: state.selColor, text }) });
+    state.events.set(state.selDate, { date: state.selDate, color: state.selColor, text: text.trim() });
+    closeSheet(); render();
+  } catch (e) { alert(e.message); }
+}
+
+async function deleteEvent() {
+  try {
+    await api(`/api/event?chat_id=${chatId}&date=${state.selDate}`, { method: 'DELETE' });
+    state.events.delete(state.selDate);
+    closeSheet(); render();
+  } catch (e) { alert(e.message); }
+}
+
+document.getElementById('overlay').onclick = e => { if (e.target.id === 'overlay') closeSheet(); };
+document.getElementById('prev').onclick = () => { state.view = new Date(state.view.getFullYear(), state.view.getMonth() - 1, 1); render(); };
+document.getElementById('next').onclick = () => { state.view = new Date(state.view.getFullYear(), state.view.getMonth() + 1, 1); render(); };
+document.getElementById('cal').onclick = e => {
+  const btn = e.target.closest('.day');
+  if (btn) openSheet(btn.dataset.date);
+};
+
+if (!chatId) {
+  document.getElementById('cal').innerHTML =
+    '<div style="grid-column:1/-1;text-align:center;padding:20px;color:var(--hint)">Откройте календарь через кнопку в группе.</div>';
+} else {
+  loadState();
+}
+</script>
+</body>
+</html>
